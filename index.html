@@ -53,6 +53,27 @@
     </div>
   </header>
 
+  <!-- Live Satellite Lock-in Banner (Visible during point acquisition) -->
+  <div id="gps-lock-banner" class="max-w-xl mx-auto px-4 pt-3 hidden">
+    <div class="bg-gradient-to-r from-sky-950 via-slate-900 to-sky-950 border border-sky-500/60 rounded-xl p-3 shadow-lg flex items-center justify-between">
+      <div class="flex items-center space-x-3">
+        <div class="relative flex items-center justify-center">
+          <span class="w-3.5 h-3.5 rounded-full bg-sky-400 animate-ping absolute"></span>
+          <span class="w-3.5 h-3.5 rounded-full bg-sky-400 relative"></span>
+        </div>
+        <div>
+          <div id="gps-lock-title" class="text-xs font-bold text-sky-200">Refining Satellite Signal...</div>
+          <div id="gps-lock-desc" class="text-[11px] text-sky-300/80">Targeting &lt; 30 ft accuracy. Stand still.</div>
+        </div>
+      </div>
+      <div class="flex items-center space-x-2">
+        <span id="gps-lock-current-acc" class="text-xs font-mono font-bold bg-sky-900/90 text-sky-200 px-2 py-1 rounded border border-sky-700">±-- ft</span>
+        <button id="btn-force-lock" onclick="forceAcceptCurrentFix()" class="hidden text-[10px] bg-amber-600 hover:bg-amber-500 text-slate-950 font-bold px-2 py-1 rounded transition">Force Log</button>
+        <button onclick="cancelGpsAcquisition()" class="text-xs text-slate-400 hover:text-white px-1.5 py-1">✕</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Main Container -->
   <main class="max-w-xl mx-auto p-4 space-y-4">
 
@@ -119,6 +140,14 @@
       <!-- Injected via JavaScript -->
     </div>
 
+    <!-- Dynamic Add Leg Button -->
+    <div class="flex items-center gap-2">
+      <button id="btn-add-leg" onclick="addNewLeg()" class="w-full bg-[#132232] hover:bg-[#1a2d42] border border-emerald-500/40 text-emerald-300 font-bold py-3 px-4 rounded-xl flex items-center justify-center space-x-2 text-sm shadow active:scale-[0.99] transition">
+        <span class="text-base leading-none font-black">+</span>
+        <span>Add Next Leg</span>
+      </button>
+    </div>
+
     <!-- Bottom Actions Bar -->
     <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 space-y-2.5 shadow-lg">
       <div class="flex items-center justify-between gap-2">
@@ -168,7 +197,7 @@
     /**
      * Application State & Data Structure
      */
-    const LEGS_CONFIG = [
+    const DEFAULT_LEGS_CONFIG = [
       { id: 1, name: "Leg 1", startLabel: "Point A", endLabel: "Point B", fromKey: "A", toKey: "B", defaultDesc: "North perimeter" },
       { id: 2, name: "Leg 2", startLabel: "Point B", endLabel: "Point C", fromKey: "B", toKey: "C", defaultDesc: "East treeline" },
       { id: 3, name: "Leg 3", startLabel: "Point C", endLabel: "Point D", fromKey: "C", toKey: "D", defaultDesc: "South boundary" },
@@ -178,21 +207,35 @@
     // Main persistent state
     let appData = {
       legs: [
-        { id: 1, start: null, end: null, distanceYards: null, description: "" },
-        { id: 2, start: null, end: null, distanceYards: null, description: "" },
-        { id: 3, start: null, end: null, distanceYards: null, description: "" },
-        { id: 4, start: null, end: null, distanceYards: null, description: "" }
+        { id: 1, name: "Leg 1", startLabel: "Point A", endLabel: "Point B", start: null, end: null, distanceYards: null, description: "" },
+        { id: 2, name: "Leg 2", startLabel: "Point B", endLabel: "Point C", start: null, end: null, distanceYards: null, description: "" },
+        { id: 3, name: "Leg 3", startLabel: "Point C", endLabel: "Point D", start: null, end: null, distanceYards: null, description: "" },
+        { id: 4, name: "Leg 4", startLabel: "Point D", endLabel: "Point A", start: null, end: null, distanceYards: null, description: "" }
       ]
     };
 
     // Active pending GPS acquisition tracking
     let pendingGpsAction = null; // { legIndex, pointType: 'start'|'end' }
 
+    // Target maximum accuracy in feet for valid point logging (replaces coarse cell fixes)
+    const TARGET_ACCURACY_FEET = 30; // Accept instantly if <= 30ft
+    const HARD_LIMIT_ACCURACY_FEET = 50; // Warn if above 50ft
+    let activeWatchId = null;
+    let bestObservedFix = null;
+    let acquisitionTimeoutId = null;
+
     // Earth's radius in meters for Haversine
     const EARTH_RADIUS_METERS = 6371000;
     const METERS_TO_YARDS = 1.0936133;
     const METERS_TO_FEET = 3.28084;
     const SQ_YARDS_PER_ACRE = 4840;
+
+    // Helper to generate alphabetical point labels beyond Z if needed
+    function getLetterLabel(index) {
+      const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      if (index < letters.length) return `Point ${letters[index]}`;
+      return `Point ${letters[index % letters.length]}${Math.floor(index / letters.length)}`;
+    }
 
     // Simulation virtual walker state (for previewing without physical GPS)
     let simAnchor = { lat: 34.8526, lng: -82.3940 };
@@ -226,16 +269,24 @@
     }
 
     /**
-     * Shoelace Formula for Polygon Area using Equirectangular Projection
+     * Shoelace Formula for Polygon Area supporting N-sided boundaries
      */
     function calculateEnclosedArea() {
-      // Check if all 4 legs have valid start and end points forming a closed loop
+      const totalLegs = appData.legs.length;
+      if (totalLegs < 3) return null;
+
+      // Ensure every leg has start and end points logged
       const points = [];
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < totalLegs; i++) {
         const leg = appData.legs[i];
         if (!leg.start || !leg.end) return null;
         points.push(leg.start);
       }
+
+      // Check if last leg connects back to start point (Point A)
+      const lastLeg = appData.legs[totalLegs - 1];
+      const firstLeg = appData.legs[0];
+      if (!lastLeg.end || !firstLeg.start) return null;
 
       // Convert Lat/Lng to local meters relative to points[0]
       const originLat = points[0].lat;
@@ -270,10 +321,10 @@
      */
     function loadSavedData() {
       try {
-        const stored = localStorage.getItem('gps_boundary_app_v1');
+        const stored = localStorage.getItem('gps_boundary_app_v2');
         if (stored) {
           const parsed = JSON.parse(stored);
-          if (parsed && Array.isArray(parsed.legs) && parsed.legs.length === 4) {
+          if (parsed && Array.isArray(parsed.legs) && parsed.legs.length >= 2) {
             appData = parsed;
           }
         }
@@ -284,7 +335,7 @@
 
     function persistData() {
       try {
-        localStorage.setItem('gps_boundary_app_v1', JSON.stringify(appData));
+        localStorage.setItem('gps_boundary_app_v2', JSON.stringify(appData));
       } catch (e) {
         console.warn("Storage persist error:", e);
       }
@@ -312,7 +363,6 @@
       navigator.geolocation.getCurrentPosition(
         position => handlePositionSuccess(position, onSuccess),
         err1 => {
-          // Log detailed error information instead of empty {}
           console.warn(`GPS High-Accuracy Attempt Failed: Code ${err1.code} - ${err1.message || 'Timeout/Unavailable'}. Retrying standard accuracy...`);
 
           if (err1.code === 1) { // PERMISSION_DENIED
@@ -361,7 +411,6 @@
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       };
 
-      // Accuracy quality indicator
       let statusLabel = `±${Math.round(coords.accuracyFeet)} ft`;
       let statusLevel = coords.accuracyFeet > 60 ? "warning" : "good";
       updateGpsPill(statusLabel, statusLevel);
@@ -383,12 +432,11 @@
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + " (Sim)"
       };
 
-      // Determine which button needs to be set next
       let targetLeg = 0;
       let targetType = 'start';
       let found = false;
 
-      for (let i = 0; i < 4; i++) {
+      for (let i = 0; i < appData.legs.length; i++) {
         if (!appData.legs[i].start) {
           targetLeg = i;
           targetType = 'start';
@@ -404,7 +452,7 @@
       }
 
       if (!found) {
-        showToast("All 4 legs are already logged! Use 'Reset All' to start over.", "info");
+        showToast("All current legs are logged! Tap '+ Add Next Leg' to add more.", "info");
         return;
       }
 
@@ -415,13 +463,104 @@
         const dist = calculateHaversineDistance(leg.start.lat, leg.start.lng, leg.end.lat, leg.end.lng);
         leg.distanceYards = parseFloat(dist.yards.toFixed(1));
         leg.distanceFeet = parseFloat(dist.feet.toFixed(1));
-        showToast(`Simulated ${LEGS_CONFIG[targetLeg].name} End: ${leg.distanceYards} yds!`, "success");
+        showToast(`Simulated ${leg.name} End: ${leg.distanceYards} yds!`, "success");
       } else {
-        showToast(`Simulated ${LEGS_CONFIG[targetLeg].startLabel} Start recorded!`, "success");
+        showToast(`Simulated ${leg.startLabel} Start recorded!`, "success");
       }
 
       simStepIndex++;
       updateGpsPill("Simulated GPS", "good");
+      persistData();
+      renderLegs();
+      updateSummaryMetrics();
+    }
+
+    /**
+     * Dynamic Leg Builder Handlers
+     */
+    function addNewLeg() {
+      const nextIndex = appData.legs.length;
+      const prevLeg = appData.legs[nextIndex - 1];
+
+      // If prior leg was designated to close loop at Point A, make it point to the next sequential letter
+      if (prevLeg && prevLeg.endLabel === "Point A") {
+        prevLeg.endLabel = getLetterLabel(nextIndex);
+      }
+
+      const startLabel = prevLeg ? prevLeg.endLabel : getLetterLabel(nextIndex);
+      // Default the new leg to close loop back to Point A
+      const endLabel = "Point A";
+
+      const newLeg = {
+        id: nextIndex + 1,
+        name: `Leg ${nextIndex + 1}`,
+        startLabel: startLabel,
+        endLabel: endLabel,
+        start: null,
+        end: null,
+        distanceYards: null,
+        distanceFeet: null,
+        description: ""
+      };
+
+      // Automatically chain coordinates from previous leg if available
+      if (prevLeg && prevLeg.end) {
+        newLeg.start = JSON.parse(JSON.stringify(prevLeg.end));
+      }
+
+      appData.legs.push(newLeg);
+      persistData();
+      renderLegs();
+      updateSummaryMetrics();
+      showToast(`Added ${newLeg.name} (${startLabel} ➔ ${endLabel})`, "success");
+    }
+
+    function removeLeg(index) {
+      if (appData.legs.length <= 2) {
+        showToast("Minimum 2 legs required.", "error");
+        return;
+      }
+
+      appData.legs.splice(index, 1);
+      // Re-index remaining legs
+      appData.legs.forEach((leg, i) => {
+        leg.id = i + 1;
+        leg.name = `Leg ${i + 1}`;
+      });
+
+      // Ensure the final leg closes back to Point A if requested
+      const lastLeg = appData.legs[appData.legs.length - 1];
+      if (lastLeg) {
+        lastLeg.endLabel = "Point A";
+      }
+
+      persistData();
+      renderLegs();
+      updateSummaryMetrics();
+      showToast(`Removed Leg. Total legs: ${appData.legs.length}`, "info");
+    }
+
+    function toggleCloseToStart(index) {
+      const leg = appData.legs[index];
+      const isCurrentlyClosing = leg.endLabel === "Point A";
+
+      if (isCurrentlyClosing) {
+        // Change from Point A to next sequential letter
+        leg.endLabel = getLetterLabel(index + 1);
+        showToast(`${leg.name} now points to ${leg.endLabel}`, "info");
+      } else {
+        // Close loop back to Point A
+        leg.endLabel = "Point A";
+        showToast(`${leg.name} now closes boundary to Point A`, "success");
+      }
+
+      // If already recorded, re-calculate
+      if (leg.start && leg.end) {
+        const dist = calculateHaversineDistance(leg.start.lat, leg.start.lng, leg.end.lat, leg.end.lng);
+        leg.distanceYards = parseFloat(dist.yards.toFixed(1));
+        leg.distanceFeet = parseFloat(dist.feet.toFixed(1));
+      }
+
       persistData();
       renderLegs();
       updateSummaryMetrics();
@@ -449,12 +588,189 @@
       }
     }
 
-    function checkCurrentGpsFix() {
-      requestGpsPosition(
-        coords => {
-          showToast(`GPS Accurate to ±${coords.accuracyFeet.toFixed(1)} ft (±${coords.accuracyYards.toFixed(1)} yds)`, "success");
+    /**
+     * High-Accuracy Lock-in Engine:
+     * Continually polls the GPS chip via watchPosition until the satellite accuracy
+     * settles down to <= TARGET_ACCURACY_FEET, completely filtering out coarse +-169ft cell-tower readings.
+     */
+    function acquireHighPrecisionPoint(legIndex, pointType) {
+      if (!navigator.geolocation) {
+        showToast("Geolocation not supported by device.", "error");
+        return;
+      }
+
+      // Cancel any ongoing acquisition
+      cancelGpsAcquisition();
+
+      pendingGpsAction = { legIndex, pointType };
+      bestObservedFix = null;
+
+      const leg = appData.legs[legIndex];
+      const targetLabel = pointType === 'start' ? leg.startLabel : leg.endLabel;
+
+      const banner = document.getElementById('gps-lock-banner');
+      const bannerTitle = document.getElementById('gps-lock-title');
+      const bannerDesc = document.getElementById('gps-lock-desc');
+      const accDisplay = document.getElementById('gps-lock-current-acc');
+      const forceBtn = document.getElementById('btn-force-lock');
+
+      if (banner) banner.classList.remove('hidden');
+      if (bannerTitle) bannerTitle.textContent = `Acquiring ${targetLabel}...`;
+      if (bannerDesc) bannerDesc.textContent = `Waiting for high accuracy (< ${TARGET_ACCURACY_FEET} ft). Stand still.`;
+      if (accDisplay) accDisplay.textContent = "Seeking satellites...";
+      if (forceBtn) forceBtn.classList.add('hidden');
+
+      const btnId = `btn-${pointType}-${legIndex}`;
+      const btn = document.getElementById(btnId);
+      if (btn) {
+        btn.innerHTML = `<span class="inline-block animate-spin mr-1">🛰️</span> Locking...`;
+        btn.classList.add("ring-2", "ring-sky-400");
+      }
+
+      updateGpsPill("Locking GPS...", "pulse");
+
+      // Set a 7-second timer to offer "Force Log" if GPS satellite lock is taking time (e.g. under trees)
+      acquisitionTimeoutId = setTimeout(() => {
+        if (forceBtn && bestObservedFix) {
+          forceBtn.classList.remove('hidden');
+          if (bannerDesc) {
+            bannerDesc.textContent = `GPS reading settled at ±${Math.round(bestObservedFix.accuracyFeet)}ft. Tap 'Force Log' to use it.`;
+          }
+        }
+      }, 7000);
+
+      // Start continuous active watch to allow GPS chip to converge on satellite ephemeris
+      activeWatchId = navigator.geolocation.watchPosition(
+        position => {
+          const accFt = (position.coords.accuracy || 100) * METERS_TO_FEET;
+          const currentFix = {
+            lat: position.coords.latitude,
+            lng: position.coords.longitude,
+            accuracyMeters: position.coords.accuracy,
+            accuracyYards: position.coords.accuracy * METERS_TO_YARDS,
+            accuracyFeet: accFt,
+            timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          };
+
+          // Update status banner
+          if (accDisplay) {
+            accDisplay.textContent = `±${Math.round(accFt)} ft`;
+            accDisplay.className = `text-xs font-mono font-bold px-2 py-1 rounded border ${
+              accFt <= TARGET_ACCURACY_FEET 
+                ? 'bg-emerald-950 text-emerald-300 border-emerald-600' 
+                : accFt <= HARD_LIMIT_ACCURACY_FEET 
+                  ? 'bg-amber-950 text-amber-300 border-amber-600' 
+                  : 'bg-red-950 text-red-300 border-red-600'
+            }`;
+          }
+
+          updateGpsPill(`±${Math.round(accFt)} ft`, accFt <= TARGET_ACCURACY_FEET ? "good" : (accFt <= HARD_LIMIT_ACCURACY_FEET ? "warning" : "error"));
+
+          // Retain best fix seen so far
+          if (!bestObservedFix || currentFix.accuracyFeet < bestObservedFix.accuracyFeet) {
+            bestObservedFix = currentFix;
+          }
+
+          // If button is displaying, update with live accuracy
+          if (btn) {
+            btn.innerHTML = `<span class="inline-block animate-spin mr-1">🛰️</span> ±${Math.round(accFt)}ft`;
+          }
+
+          // ACCURACY GATE: If fix satisfies precision standard (e.g. <= 30 ft), lock it immediately!
+          if (accFt <= TARGET_ACCURACY_FEET) {
+            commitLockedPosition(currentFix);
+          }
         },
-        () => {}
+        error => {
+          console.warn("GPS Watch Error:", error.code, error.message);
+          updateGpsPill("GPS Fix Error", "error");
+          showToast(`GPS error: ${error.message || 'Unable to access satellites'}`, "error");
+          cancelGpsAcquisition();
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: 15000,
+          maximumAge: 0 // Do not use stale cache while locking in a boundary corner
+        }
+      );
+    }
+
+    function forceAcceptCurrentFix() {
+      if (bestObservedFix) {
+        showToast(`Using best fix of ±${Math.round(bestObservedFix.accuracyFeet)} ft`, "info");
+        commitLockedPosition(bestObservedFix);
+      } else {
+        showToast("No GPS coordinate received yet. Please wait...", "error");
+      }
+    }
+
+    function commitLockedPosition(coords) {
+      if (!pendingGpsAction) return;
+
+      const { legIndex, pointType } = pendingGpsAction;
+      const leg = appData.legs[legIndex];
+
+      leg[pointType] = coords;
+
+      // Provide subtle haptic feedback if device supports it
+      if (navigator.vibrate) {
+        navigator.vibrate([40, 60, 40]);
+      }
+
+      // If both start & end exist, compute straight-line yardage
+      if (leg.start && leg.end) {
+        const dist = calculateHaversineDistance(
+          leg.start.lat, leg.start.lng,
+          leg.end.lat, leg.end.lng
+        );
+        leg.distanceYards = parseFloat(dist.yards.toFixed(1));
+        leg.distanceFeet = parseFloat(dist.feet.toFixed(1));
+        showToast(`${leg.name} measured: ${leg.distanceYards} yds (Accuracy: ±${Math.round(coords.accuracyFeet)}ft)`, "success");
+      } else {
+        showToast(`${pointType === 'start' ? leg.startLabel : leg.endLabel} locked at ±${Math.round(coords.accuracyFeet)}ft!`, "success");
+      }
+
+      cleanupWatch();
+      persistData();
+      renderLegs();
+      updateSummaryMetrics();
+    }
+
+    function cancelGpsAcquisition() {
+      cleanupWatch();
+      renderLegs();
+    }
+
+    function cleanupWatch() {
+      if (activeWatchId !== null) {
+        navigator.geolocation.clearWatch(activeWatchId);
+        activeWatchId = null;
+      }
+      if (acquisitionTimeoutId !== null) {
+        clearTimeout(acquisitionTimeoutId);
+        acquisitionTimeoutId = null;
+      }
+      pendingGpsAction = null;
+      bestObservedFix = null;
+
+      const banner = document.getElementById('gps-lock-banner');
+      if (banner) banner.classList.add('hidden');
+    }
+
+    function checkCurrentGpsFix() {
+      updateGpsPill("Testing GPS...", "pulse");
+      navigator.geolocation.getCurrentPosition(
+        pos => {
+          const accFt = (pos.coords.accuracy || 15) * METERS_TO_FEET;
+          const status = accFt <= TARGET_ACCURACY_FEET ? "good" : (accFt <= HARD_LIMIT_ACCURACY_FEET ? "warning" : "error");
+          updateGpsPill(`±${Math.round(accFt)} ft`, status);
+          showToast(`Current GPS accuracy: ±${Math.round(accFt)} ft (${accFt <= TARGET_ACCURACY_FEET ? 'High Satellite Lock' : 'Coarse/Triangulated'})`, status === "good" ? "success" : "info");
+        },
+        err => {
+          showToast("Unable to get GPS test fix: " + (err.message || "Timeout"), "error");
+          updateGpsPill("GPS Offline", "error");
+        },
+        { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
       );
     }
 
@@ -462,46 +778,14 @@
      * Leg Event Handlers
      */
     function recordPoint(legIndex, pointType) {
-      const btnId = `btn-${pointType}-${legIndex}`;
-      const btn = document.getElementById(btnId);
-      if (btn) {
-        btn.innerHTML = `<span class="inline-block animate-spin mr-1">⌛</span> Reading...`;
-        btn.classList.add("opacity-80");
-      }
-
-      requestGpsPosition(
-        coords => {
-          const leg = appData.legs[legIndex];
-          leg[pointType] = coords;
-
-          // If both points exist, calculate straight-line yardage
-          if (leg.start && leg.end) {
-            const dist = calculateHaversineDistance(
-              leg.start.lat, leg.start.lng,
-              leg.end.lat, leg.end.lng
-            );
-            leg.distanceYards = parseFloat(dist.yards.toFixed(1));
-            leg.distanceFeet = parseFloat(dist.feet.toFixed(1));
-            showToast(`${LEGS_CONFIG[legIndex].name} measured: ${leg.distanceYards} yds!`, "success");
-          } else {
-            showToast(`${pointType === 'start' ? LEGS_CONFIG[legIndex].startLabel : LEGS_CONFIG[legIndex].endLabel} recorded!`, "success");
-          }
-
-          persistData();
-          renderLegs();
-          updateSummaryMetrics();
-        },
-        () => {
-          renderLegs();
-        }
-      );
+      acquireHighPrecisionPoint(legIndex, pointType);
     }
 
     /**
-     * Chaining convenience: set Point B / C / D as the start of the next leg
+     * Chaining convenience: set End point as the start of the next leg
      */
     function chainToNextLeg(currentLegIndex) {
-      if (currentLegIndex >= 3) return; // Leg 4 ends at A, completes loop
+      if (currentLegIndex >= appData.legs.length - 1) return;
       const currentLeg = appData.legs[currentLegIndex];
       const nextLegIndex = currentLegIndex + 1;
 
@@ -527,7 +811,7 @@
       persistData();
       renderLegs();
       updateSummaryMetrics();
-      showToast(`${LEGS_CONFIG[currentLegIndex].endLabel} chained as Start for ${LEGS_CONFIG[nextLegIndex].name}!`, "success");
+      showToast(`${currentLeg.endLabel} chained as Start for ${appData.legs[nextLegIndex].name}!`, "success");
     }
 
     function clearLeg(index) {
@@ -538,7 +822,7 @@
       persistData();
       renderLegs();
       updateSummaryMetrics();
-      showToast(`${LEGS_CONFIG[index].name} cleared.`, "info");
+      showToast(`${appData.legs[index].name} cleared.`, "info");
     }
 
     function onDescriptionChange(index, val) {
@@ -562,10 +846,10 @@
     function executeResetAll() {
       closeResetModal();
       appData.legs = [
-        { id: 1, start: null, end: null, distanceYards: null, description: "" },
-        { id: 2, start: null, end: null, distanceYards: null, description: "" },
-        { id: 3, start: null, end: null, distanceYards: null, description: "" },
-        { id: 4, start: null, end: null, distanceYards: null, description: "" }
+        { id: 1, name: "Leg 1", startLabel: "Point A", endLabel: "Point B", start: null, end: null, distanceYards: null, description: "" },
+        { id: 2, name: "Leg 2", startLabel: "Point B", endLabel: "Point C", start: null, end: null, distanceYards: null, description: "" },
+        { id: 3, name: "Leg 3", startLabel: "Point C", endLabel: "Point D", start: null, end: null, distanceYards: null, description: "" },
+        { id: 4, name: "Leg 4", startLabel: "Point D", endLabel: "Point A", start: null, end: null, distanceYards: null, description: "" }
       ];
       simStepIndex = 0;
       persistData();
@@ -575,21 +859,23 @@
     }
 
     /**
-     * Render the 4 Boundary Legs
+     * Render Boundary Legs Dynamically
      */
     function renderLegs() {
       const container = document.getElementById('legs-container');
       if (!container) return;
 
       container.innerHTML = "";
+      const totalLegs = appData.legs.length;
 
-      LEGS_CONFIG.forEach((cfg, idx) => {
-        const leg = appData.legs[idx];
+      appData.legs.forEach((leg, idx) => {
         const hasStart = !!leg.start;
         const hasEnd = !!leg.end;
         const isComplete = hasStart && hasEnd && leg.distanceYards !== null;
-        const canChainNext = hasEnd && idx < 3;
-        const nextCfg = idx < 3 ? LEGS_CONFIG[idx + 1] : null;
+        const canChainNext = hasEnd && idx < totalLegs - 1;
+        const nextLeg = idx < totalLegs - 1 ? appData.legs[idx + 1] : null;
+        const isLastLeg = idx === totalLegs - 1;
+        const isClosedToA = leg.endLabel === "Point A";
 
         const card = document.createElement('div');
         card.className = `border rounded-2xl p-4 transition-all duration-200 ${
@@ -606,27 +892,47 @@
             <div class="flex items-center space-x-2">
               <span class="w-6 h-6 rounded-full flex items-center justify-center font-black text-xs ${
                 isComplete ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 text-slate-300'
-              }">${cfg.id}</span>
+              }">${leg.id}</span>
               <div>
-                <h3 class="text-sm font-bold text-white tracking-wide">${cfg.name}</h3>
-                <span class="text-[11px] text-slate-400 font-medium">Straight line: ${cfg.startLabel} ➔ ${cfg.endLabel}</span>
+                <h3 class="text-sm font-bold text-white tracking-wide">${leg.name}</h3>
+                <span class="text-[11px] text-slate-400 font-medium">Straight line: ${leg.startLabel} ➔ ${leg.endLabel}</span>
               </div>
             </div>
 
             <!-- Measured Yardage Pill -->
-            <div class="text-right">
+            <div class="text-right flex items-center gap-2">
               ${isComplete ? `
-                <div class="inline-flex items-baseline space-x-1 bg-emerald-950/80 border border-emerald-600/50 px-3 py-1 rounded-xl">
-                  <span class="text-base font-black text-emerald-300">${leg.distanceYards}</span>
-                  <span class="text-xs font-bold text-emerald-400">yds</span>
+                <div>
+                  <div class="inline-flex items-baseline space-x-1 bg-emerald-950/80 border border-emerald-600/50 px-3 py-1 rounded-xl">
+                    <span class="text-base font-black text-emerald-300">${leg.distanceYards}</span>
+                    <span class="text-xs font-bold text-emerald-400">yds</span>
+                  </div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">(${leg.distanceFeet || (leg.distanceYards * 3).toFixed(1)} ft)</div>
                 </div>
-                <div class="text-[10px] text-slate-400 mt-0.5">(${leg.distanceFeet || (leg.distanceYards * 3).toFixed(1)} ft)</div>
               ` : `
                 <div class="bg-slate-900 border border-slate-800 text-slate-500 text-xs px-2.5 py-1 rounded-lg">
                   Not measured
                 </div>
               `}
+
+              ${totalLegs > 2 ? `
+                <button onclick="removeLeg(${idx})" title="Remove this leg" class="text-slate-600 hover:text-red-400 transition p-1 text-sm font-bold">
+                  ✕
+                </button>
+              ` : ''}
             </div>
+          </div>
+
+          <!-- Destination Target Selector / Loop Toggle -->
+          <div class="flex items-center justify-between bg-slate-950/60 border border-slate-800/70 rounded-lg px-2.5 py-1.5 mb-3 text-xs">
+            <span class="text-slate-400 font-medium text-[11px]">End Destination:</span>
+            <button onclick="toggleCloseToStart(${idx})" class="font-bold px-2 py-0.5 rounded text-[11px] border transition ${
+              isClosedToA 
+                ? 'bg-emerald-950/80 border-emerald-600 text-emerald-300' 
+                : 'bg-slate-800 border-slate-700 text-slate-300'
+            }">
+              ${isClosedToA ? '↩ Closes to Point A (Loop)' : `➔ Continue to ${leg.endLabel}`}
+            </button>
           </div>
 
           <!-- Buttons Row: Start & End Points -->
@@ -639,10 +945,10 @@
             }">
               <div class="flex items-center space-x-1.5 text-xs font-bold uppercase tracking-wider">
                 <span class="w-2 h-2 rounded-full ${hasStart ? 'bg-emerald-400' : 'bg-slate-500'}"></span>
-                <span>${hasStart ? '✓ ' + cfg.startLabel + ' Set' : 'Start (' + cfg.startLabel + ')'}</span>
+                <span>${hasStart ? '✓ ' + leg.startLabel + ' Set' : 'Start (' + leg.startLabel + ')'}</span>
               </div>
               <div class="text-[10px] mt-1 ${hasStart ? 'text-emerald-400 font-mono' : 'text-slate-400'}">
-                ${hasStart ? `${leg.start.timestamp} · ±${Math.round(leg.start.accuracyFeet)}ft` : 'Tap when standing at ' + cfg.startLabel}
+                ${hasStart ? `${leg.start.timestamp} · ±${Math.round(leg.start.accuracyFeet)}ft` : 'Tap when at ' + leg.startLabel}
               </div>
             </button>
 
@@ -656,10 +962,10 @@
             }">
               <div class="flex items-center space-x-1.5 text-xs font-bold uppercase tracking-wider">
                 <span class="w-2 h-2 rounded-full ${hasEnd ? 'bg-emerald-400' : hasStart ? 'bg-sky-400 animate-pulse' : 'bg-slate-600'}"></span>
-                <span>${hasEnd ? '✓ ' + cfg.endLabel + ' Set' : 'End (' + cfg.endLabel + ')'}</span>
+                <span>${hasEnd ? '✓ ' + leg.endLabel + ' Set' : 'End (' + leg.endLabel + ')'}</span>
               </div>
               <div class="text-[10px] mt-1 ${hasEnd ? 'text-emerald-400 font-mono' : hasStart ? 'text-sky-300 font-medium' : 'text-slate-500'}">
-                ${hasEnd ? `${leg.end.timestamp} · ±${Math.round(leg.end.accuracyFeet)}ft` : hasStart ? 'Walk to ' + cfg.endLabel + ' & tap' : 'Set Start first'}
+                ${hasEnd ? `${leg.end.timestamp} · ±${Math.round(leg.end.accuracyFeet)}ft` : hasStart ? 'Walk to ' + leg.endLabel + ' & tap' : 'Set Start first'}
               </div>
             </button>
           </div>
@@ -673,7 +979,7 @@
               <input 
                 type="text" 
                 value="${escapeHtml(leg.description || '')}" 
-                placeholder="e.g. ${cfg.defaultDesc}" 
+                placeholder="e.g. Boundary line or fence segment" 
                 oninput="onDescriptionChange(${idx}, this.value)"
                 class="w-full bg-slate-950/90 border border-slate-800 rounded-xl px-3 py-2 text-sm text-slate-100 placeholder-slate-600 focus:outline-none transition"
               />
@@ -684,13 +990,13 @@
               ${canChainNext ? `
                 <button onclick="chainToNextLeg(${idx})" class="flex items-center space-x-1.5 text-[11px] bg-sky-950/70 hover:bg-sky-900 text-sky-300 border border-sky-800/80 px-2.5 py-1.5 rounded-lg font-semibold active:scale-[0.98] transition">
                   <span>➔</span>
-                  <span>Use ${cfg.endLabel} as Start for ${nextCfg.name}</span>
+                  <span>Use ${leg.endLabel} as Start for ${nextLeg.name}</span>
                 </button>
               ` : `<span></span>`}
 
               ${(hasStart || hasEnd) ? `
                 <button onclick="clearLeg(${idx})" class="text-[11px] text-slate-500 hover:text-red-400 transition ml-auto">
-                  Clear Leg ${cfg.id}
+                  Clear Leg ${leg.id}
                 </button>
               ` : `<span></span>`}
             </div>
@@ -707,6 +1013,7 @@
     function updateSummaryMetrics() {
       let totalYards = 0;
       let completedCount = 0;
+      const totalLegs = appData.legs.length;
 
       appData.legs.forEach(leg => {
         if (leg.distanceYards !== null && !isNaN(leg.distanceYards)) {
@@ -718,23 +1025,24 @@
       const totalFeet = totalYards * 3;
       document.getElementById('stat-total-yards').textContent = `${totalYards.toFixed(1)} yds`;
       document.getElementById('stat-total-feet').textContent = `${totalFeet.toFixed(0)} ft`;
-      document.getElementById('completed-legs-badge').textContent = `${completedCount} of 4 Complete`;
+      document.getElementById('completed-legs-badge').textContent = `${completedCount} of ${totalLegs} Complete`;
 
       // Enclosure & Area Calculation
       const area = calculateEnclosedArea();
       const areaAcreEl = document.getElementById('stat-total-acres');
       const areaSqftEl = document.getElementById('stat-total-sqft');
       const loopStatusEl = document.getElementById('stat-loop-status');
+      const isClosed = appData.legs[totalLegs - 1].endLabel === "Point A";
 
-      if (completedCount === 4 && area) {
+      if (completedCount === totalLegs && area) {
         areaAcreEl.textContent = `${area.acres.toFixed(2)} ac`;
         areaSqftEl.textContent = `${Math.round(area.sqFeet).toLocaleString()} sq ft`;
         loopStatusEl.textContent = "Closed Loop ✓";
         loopStatusEl.className = "text-xs font-bold text-emerald-400 mt-1";
       } else {
         areaAcreEl.textContent = "--";
-        areaSqftEl.textContent = `${completedCount}/4 legs done`;
-        loopStatusEl.textContent = completedCount === 4 ? "4 Legs Done" : "Open Path";
+        areaSqftEl.textContent = `${completedCount}/${totalLegs} legs done`;
+        loopStatusEl.textContent = isClosed ? `${completedCount}/${totalLegs} Done` : "Open Path";
         loopStatusEl.className = "text-xs font-bold text-amber-400 mt-1";
       }
 
@@ -742,14 +1050,13 @@
     }
 
     /**
-     * Draw GPS Geometry on HTML5 Canvas
+     * Draw GPS Geometry on HTML5 Canvas for N points
      */
     function drawBoundaryCanvas() {
       const canvas = document.getElementById('boundaryCanvas');
       if (!canvas) return;
       const ctx = canvas.getContext('2d');
 
-      // Ensure crisp high-DPI rendering
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
       canvas.width = rect.width * dpr;
@@ -759,48 +1066,42 @@
       const width = rect.width;
       const height = rect.height;
 
-      // Clear background
       ctx.clearRect(0, 0, width, height);
 
-      // Collect points in ordered sequence A -> B -> C -> D
-      // A is leg1.start, B is leg2.start (or leg1.end), C is leg3.start, D is leg4.start
-      const pts = [];
-      const ptLabels = ['A', 'B', 'C', 'D'];
-
-      // Extract unique recorded corner coordinates
-      const pA = appData.legs[0].start || null;
-      const pB = appData.legs[0].end || appData.legs[1].start || null;
-      const pC = appData.legs[1].end || appData.legs[2].start || null;
-      const pD = appData.legs[2].end || appData.legs[3].start || null;
-
-      const corners = [pA, pB, pC, pD];
+      // Gather distinct sequential points
       const validPoints = [];
-
-      corners.forEach((pt, i) => {
-        if (pt && typeof pt.lat === 'number' && typeof pt.lng === 'number') {
-          validPoints.push({ lat: pt.lat, lng: pt.lng, label: ptLabels[i] });
+      appData.legs.forEach((leg, i) => {
+        if (leg.start && typeof leg.start.lat === 'number') {
+          validPoints.push({
+            lat: leg.start.lat,
+            lng: leg.start.lng,
+            label: leg.startLabel.replace("Point ", "")
+          });
         }
       });
+
+      // If the final leg has an end point that isn't Point A, push it too
+      const lastLeg = appData.legs[appData.legs.length - 1];
+      if (lastLeg.end && typeof lastLeg.end.lat === 'number' && lastLeg.endLabel !== "Point A") {
+        validPoints.push({
+          lat: lastLeg.end.lat,
+          lng: lastLeg.end.lng,
+          label: lastLeg.endLabel.replace("Point ", "")
+        });
+      }
 
       const hintEl = document.getElementById('canvas-status-hint');
 
       if (validPoints.length < 2) {
         if (hintEl) hintEl.textContent = "Record at least 2 points to render plot";
-        // Draw subtle grid placeholder
         ctx.strokeStyle = "#162330";
         ctx.lineWidth = 1;
         const step = 24;
         for (let x = 0; x < width; x += step) {
-          ctx.beginPath();
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, height);
-          ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
         }
         for (let y = 0; y < height; y += step) {
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(width, y);
-          ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
         }
         ctx.fillStyle = "#334155";
         ctx.font = "11px sans-serif";
@@ -810,7 +1111,7 @@
       }
 
       if (hintEl) {
-        hintEl.textContent = `${validPoints.length} corner points logged`;
+        hintEl.textContent = `${validPoints.length} boundary points logged`;
       }
 
       // Convert coordinates into normalized bounding box
@@ -822,11 +1123,9 @@
         if (p.lng > maxLng) maxLng = p.lng;
       });
 
-      // Avoid zero division for single line or duplicate points
       const dLat = (maxLat - minLat) || 0.0001;
       const dLng = (maxLng - minLng) || 0.0001;
 
-      // Aspect ratio correction for latitude
       const latMid = (minLat + maxLat) / 2;
       const lngScale = Math.cos((latMid * Math.PI) / 180);
       const spanX = dLng * lngScale;
@@ -836,7 +1135,6 @@
       const plotW = width - padding * 2;
       const plotH = height - padding * 2;
 
-      // Keep aspect ratio
       const scale = Math.min(plotW / (spanX || 1), plotH / (spanY || 1));
 
       const cx = width / 2;
@@ -849,11 +1147,11 @@
         const yOffset = ((lat - midY)) * scale;
         return {
           x: cx + xOffset,
-          y: cy - yOffset // Invert Y because canvas 0 is top
+          y: cy - yOffset
         };
       }
 
-      // Draw subtle background grid
+      // Subtle background grid
       ctx.strokeStyle = "#132130";
       ctx.lineWidth = 1;
       for (let x = 10; x < width; x += 30) {
@@ -863,7 +1161,6 @@
         ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
       }
 
-      // Draw polygon or path line
       const projectedPoints = validPoints.map(p => ({
         ...project(p.lat, p.lng),
         label: p.label
@@ -875,7 +1172,7 @@
         ctx.lineTo(projectedPoints[i].x, projectedPoints[i].y);
       }
 
-      const isClosed = appData.legs[3].end && validPoints.length === 4;
+      const isClosed = lastLeg.end && lastLeg.endLabel === "Point A";
       if (isClosed) {
         ctx.closePath();
         ctx.fillStyle = "rgba(16, 185, 129, 0.12)";
@@ -890,7 +1187,6 @@
 
       // Draw point markers
       projectedPoints.forEach(pt => {
-        // Outer dot
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
         ctx.fillStyle = isClosed ? "#10b981" : "#38bdf8";
@@ -899,7 +1195,6 @@
         ctx.strokeStyle = "#090f15";
         ctx.stroke();
 
-        // Label
         ctx.fillStyle = "#ffffff";
         ctx.font = "bold 11px sans-serif";
         ctx.textAlign = "center";
@@ -909,7 +1204,7 @@
     }
 
     /**
-     * CSV Exporter
+     * CSV Exporter for dynamic number of legs
      */
     function exportDataToCSV() {
       try {
@@ -933,21 +1228,20 @@
 
         let totalYards = 0;
 
-        const rows = appData.legs.map((leg, idx) => {
-          const cfg = LEGS_CONFIG[idx];
+        const rows = appData.legs.map((leg) => {
           const distYds = leg.distanceYards !== null ? leg.distanceYards : "";
           const distFt = leg.distanceFeet !== null ? leg.distanceFeet : (leg.distanceYards ? (leg.distanceYards * 3).toFixed(1) : "");
           if (leg.distanceYards) totalYards += leg.distanceYards;
 
           return [
-            cfg.id,
-            `"${cfg.name}"`,
-            `"${cfg.startLabel}"`,
+            leg.id,
+            `"${leg.name}"`,
+            `"${leg.startLabel}"`,
             leg.start ? leg.start.lat : "",
             leg.start ? leg.start.lng : "",
             leg.start ? `"${leg.start.timestamp}"` : "",
             leg.start ? Math.round(leg.start.accuracyFeet) : "",
-            `"${cfg.endLabel}"`,
+            `"${leg.endLabel}"`,
             leg.end ? leg.end.lat : "",
             leg.end ? leg.end.lng : "",
             leg.end ? `"${leg.end.timestamp}"` : "",
@@ -1037,18 +1331,15 @@
       }[s]));
     }
 
-    // Window Resize Redraw
     window.addEventListener('resize', () => {
       drawBoundaryCanvas();
     });
 
-    // App Initialization
     window.addEventListener('DOMContentLoaded', () => {
       loadSavedData();
       renderLegs();
       updateSummaryMetrics();
 
-      // Warm up GPS passively without throwing harsh errors if unavailable
       if (navigator.geolocation) {
         navigator.geolocation.getCurrentPosition(
           pos => {
