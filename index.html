@@ -42,7 +42,7 @@
   <header class="sticky top-0 z-40 bg-[#0c1520]/95 backdrop-blur-md border-b border-slate-800 px-4 py-3 shadow-md">
     <div class="max-w-xl mx-auto flex items-center justify-between gap-2">
       <div class="flex items-center space-x-2">
-        <span class="bg-emerald-500 text-slate-950 font-black text-xs px-2 py-1 rounded tracking-wider uppercase">v1.5</span>
+        <span class="bg-emerald-500 text-slate-950 font-black text-xs px-2 py-1 rounded tracking-wider uppercase">v1.6</span>
         <h1 class="text-base font-bold text-white tracking-tight">Perimeter Measure</h1>
       </div>
       <div class="flex items-center space-x-2">
@@ -191,7 +191,7 @@
       </div>
 
       <div class="text-[11px] text-center text-slate-500">
-        GPS Perimeter Measurer <span class="text-emerald-400 font-semibold">v1.5</span> · Data auto-saves to phone storage · Offline compatible
+        GPS Perimeter Measurer <span class="text-emerald-400 font-semibold">v1.6</span> · Data auto-saves to phone storage · Offline compatible
       </div>
     </div>
   </main>
@@ -229,11 +229,11 @@
 
   <!-- Saved Properties List Modal -->
   <div id="savedPropertiesModal" class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-4">
-    <div class="bg-[#111a24] border border-slate-700 rounded-2xl max-w-md w-full max-h-[82vh] flex flex-col shadow-2xl">
+    <div class="bg-[#111a24] border border-slate-700 rounded-2xl max-w-md w-full max-h-[85vh] flex flex-col shadow-2xl">
       <div class="p-4 border-b border-slate-800 flex items-center justify-between">
         <div>
           <h2 class="text-base font-bold text-white">Saved Properties</h2>
-          <p class="text-[11px] text-slate-400">Tap Load to view map, yardages, or export CSV</p>
+          <p class="text-[11px] text-slate-400">Load, transfer between devices, or export CSV</p>
         </div>
         <button onclick="closeSavedPropertiesModal()" class="text-slate-400 hover:text-white p-1.5 rounded-lg bg-slate-800/80 text-xs font-bold">✕</button>
       </div>
@@ -242,8 +242,29 @@
         <!-- Populated via JS -->
       </div>
 
-      <div class="p-3.5 border-t border-slate-800 flex justify-end">
-        <button onclick="closeSavedPropertiesModal()" class="w-full py-2.5 text-xs rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold transition">
+      <!-- Backup / Transfer Code Section -->
+      <div class="p-3.5 bg-slate-950/70 border-t border-slate-800 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-sky-400">Device Transfer / Backup</span>
+          <button onclick="copyAllBackupCode()" class="bg-sky-900/90 hover:bg-sky-800 text-sky-200 border border-sky-700/70 text-[11px] font-bold px-2.5 py-1 rounded-lg transition active:scale-95">
+            📋 Copy Backup Code
+          </button>
+        </div>
+        <div class="flex items-center gap-2">
+          <input 
+            type="text" 
+            id="importBackupInput" 
+            placeholder="Paste transfer code here..." 
+            class="flex-1 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+          />
+          <button onclick="importBackupCode()" class="bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs px-3 py-1.5 rounded-lg transition active:scale-95">
+            Import
+          </button>
+        </div>
+      </div>
+
+      <div class="p-3 border-t border-slate-800 flex justify-end">
+        <button onclick="closeSavedPropertiesModal()" class="w-full py-2 text-xs rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold transition">
           Close
         </button>
       </div>
@@ -580,10 +601,13 @@
           </div>
 
           <div class="flex items-center gap-2 pt-1 border-t border-slate-800/80">
-            <button onclick="loadSavedProperty('${item.uid}')" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold py-2 px-3 rounded-lg text-xs transition active:scale-[0.98]">
-              Load Property
+            <button onclick="loadSavedProperty('${item.uid}')" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold py-2 px-2.5 rounded-lg text-xs transition active:scale-[0.98]">
+              Load
             </button>
-            <button onclick="deleteSavedProperty('${item.uid}')" class="bg-slate-800 hover:bg-red-950/60 hover:text-red-400 border border-slate-700 text-slate-300 font-medium py-2 px-3 rounded-lg text-xs transition">
+            <button onclick="copySinglePropertyCode('${item.uid}')" title="Copy transfer code for this property" class="bg-sky-950 hover:bg-sky-900 border border-sky-700/70 text-sky-300 font-semibold py-2 px-2.5 rounded-lg text-xs transition active:scale-[0.98]">
+              📋 Code
+            </button>
+            <button onclick="deleteSavedProperty('${item.uid}')" class="bg-slate-800 hover:bg-red-950/60 hover:text-red-400 border border-slate-700 text-slate-300 font-medium py-2 px-2.5 rounded-lg text-xs transition">
               Delete
             </button>
           </div>
@@ -617,11 +641,108 @@
       showToast(`Deleted "${removedName}"`, "info");
     }
 
-    function persistData() {
+    /**
+     * Transfer / Backup Code Copy & Import Functions
+     * Allows moving saved measurements across Home Screen icons, tabs, or desktop browsers
+     */
+    function copyTextToClipboardSafe(text) {
+      const textArea = document.createElement("textarea");
+      textArea.value = text;
+      textArea.style.position = "fixed";
+      textArea.style.left = "-9999px";
+      document.body.appendChild(textArea);
+      textArea.select();
+      let ok = false;
       try {
-        localStorage.setItem('gps_boundary_app_v2', JSON.stringify(appData));
+        ok = document.execCommand('copy');
+      } catch (err) {
+        ok = false;
+      }
+      document.body.removeChild(textArea);
+      return ok;
+    }
+
+    function copySinglePropertyCode(uid) {
+      const found = savedProperties.find(p => p.uid === uid);
+      if (!found) return;
+      try {
+        const payload = JSON.stringify({ type: "GPS_PROP_SINGLE", item: found });
+        const encoded = "GPS1:" + btoa(unescape(encodeURIComponent(payload)));
+        if (copyTextToClipboardSafe(encoded)) {
+          showToast(`Copied code for "${found.name}"!`, "success");
+        } else {
+          showToast("Could not copy automatically. Try again.", "error");
+        }
       } catch (e) {
-        console.warn("Storage persist error:", e);
+        console.error("Encode error:", e);
+        showToast("Error generating transfer code.", "error");
+      }
+    }
+
+    function copyAllBackupCode() {
+      if (savedProperties.length === 0) {
+        showToast("No saved properties to back up yet.", "error");
+        return;
+      }
+      try {
+        const payload = JSON.stringify({ type: "GPS_PROP_ALL", list: savedProperties });
+        const encoded = "GPS1:" + btoa(unescape(encodeURIComponent(payload)));
+        if (copyTextToClipboardSafe(encoded)) {
+          showToast(`Copied backup code (${savedProperties.length} properties)!`, "success");
+        } else {
+          showToast("Could not copy backup code.", "error");
+        }
+      } catch (e) {
+        console.error("Encode all error:", e);
+        showToast("Error generating backup code.", "error");
+      }
+    }
+
+    function importBackupCode() {
+      const input = document.getElementById('importBackupInput');
+      if (!input) return;
+      const raw = input.value.trim();
+      if (!raw) {
+        showToast("Paste a transfer code first.", "error");
+        return;
+      }
+
+      try {
+        const cleanBase64 = raw.startsWith("GPS1:") ? raw.slice(5) : raw;
+        const jsonStr = decodeURIComponent(escape(atob(cleanBase64)));
+        const parsed = JSON.parse(jsonStr);
+
+        let importedCount = 0;
+
+        if (parsed.type === "GPS_PROP_SINGLE" && parsed.item) {
+          mergeImportedRecord(parsed.item);
+          importedCount = 1;
+        } else if (parsed.type === "GPS_PROP_ALL" && Array.isArray(parsed.list)) {
+          parsed.list.forEach(item => {
+            mergeImportedRecord(item);
+            importedCount++;
+          });
+        } else {
+          throw new Error("Invalid code format");
+        }
+
+        persistSavedProperties();
+        renderSavedPropertiesList();
+        input.value = "";
+        showToast(`Imported ${importedCount} propert${importedCount === 1 ? 'y' : 'ies'}!`, "success");
+      } catch (e) {
+        console.error("Import error:", e);
+        showToast("Invalid or incomplete transfer code.", "error");
+      }
+    }
+
+    function mergeImportedRecord(item) {
+      if (!item || !item.name || !item.data) return;
+      const existingIdx = savedProperties.findIndex(p => p.name.toLowerCase() === item.name.toLowerCase());
+      if (existingIdx !== -1) {
+        savedProperties[existingIdx] = item;
+      } else {
+        savedProperties.unshift(item);
       }
     }
 
