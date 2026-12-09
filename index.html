@@ -40,15 +40,22 @@
 
   <!-- Top Sticky Header -->
   <header class="sticky top-0 z-40 bg-[#0c1520]/95 backdrop-blur-md border-b border-slate-800 px-4 py-3 shadow-md">
-    <div class="max-w-xl mx-auto flex items-center justify-between">
+    <div class="max-w-xl mx-auto flex items-center justify-between gap-2">
       <div class="flex items-center space-x-2">
-        <span class="bg-emerald-500 text-slate-950 font-black text-xs px-2 py-1 rounded tracking-wider uppercase">v1.4</span>
+        <span class="bg-emerald-500 text-slate-950 font-black text-xs px-2 py-1 rounded tracking-wider uppercase">v1.5</span>
         <h1 class="text-base font-bold text-white tracking-tight">Perimeter Measure</h1>
       </div>
-      <!-- Live GPS Health Indicator -->
-      <div id="gps-status-pill" class="flex items-center space-x-1.5 bg-slate-900 border border-slate-700/80 rounded-full px-2.5 py-1 text-xs">
-        <span id="gps-status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
-        <span id="gps-status-text" class="text-slate-300 font-medium">GPS Ready</span>
+      <div class="flex items-center space-x-2">
+        <!-- Saved Properties Drawer Trigger -->
+        <button onclick="openSavedPropertiesModal()" class="flex items-center space-x-1.5 bg-sky-950/90 hover:bg-sky-900 border border-sky-600/60 text-sky-200 rounded-full px-3 py-1 text-xs font-bold transition active:scale-95">
+          <span>📂 Saved</span>
+          <span id="saved-count-badge" class="bg-sky-500 text-slate-950 text-[10px] font-black px-1.5 py-0.2 rounded-full">0</span>
+        </button>
+        <!-- Live GPS Health Indicator -->
+        <div id="gps-status-pill" class="flex items-center space-x-1.5 bg-slate-900 border border-slate-700/80 rounded-full px-2.5 py-1 text-xs">
+          <span id="gps-status-dot" class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+          <span id="gps-status-text" class="text-slate-300 font-medium">GPS Ready</span>
+        </div>
       </div>
     </div>
   </header>
@@ -76,6 +83,18 @@
 
   <!-- Main Container -->
   <main class="max-w-xl mx-auto p-4 space-y-4">
+
+    <!-- Active Property Banner (Visible when viewing a loaded/named property) -->
+    <div id="active-property-banner" class="hidden bg-emerald-950/50 border border-emerald-500/40 rounded-xl px-3.5 py-2 flex items-center justify-between">
+      <div class="flex items-center space-x-2 truncate">
+        <span class="text-emerald-400 text-sm">📍</span>
+        <div class="truncate">
+          <div class="text-[10px] uppercase tracking-wider text-emerald-400/80 font-bold">Loaded Property</div>
+          <div id="active-property-name" class="text-xs font-bold text-white truncate">Property Name</div>
+        </div>
+      </div>
+      <button onclick="clearActivePropertyTag()" class="text-[11px] text-slate-400 hover:text-white px-2 py-1">Detach</button>
+    </div>
 
     <!-- Overview Banner / Live Stats Card -->
     <section class="bg-gradient-to-br from-[#121e2c] to-[#0c1521] border border-slate-700/80 rounded-2xl p-4 shadow-xl">
@@ -150,6 +169,14 @@
 
     <!-- Bottom Actions Bar -->
     <div class="bg-slate-900/90 border border-slate-800 rounded-2xl p-3.5 space-y-2.5 shadow-lg">
+      <!-- Save Named Measurement Button -->
+      <button onclick="openSavePropertyModal()" class="w-full bg-sky-600 hover:bg-sky-500 text-white font-bold py-3 px-4 rounded-xl flex items-center justify-center space-x-2 text-sm shadow active:scale-[0.98] transition">
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"/>
+        </svg>
+        <span>Save Property Measurement</span>
+      </button>
+
       <div class="flex items-center justify-between gap-2">
         <button id="btn-export-csv" onclick="exportDataToCSV()" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold py-3 px-3 rounded-xl flex items-center justify-center space-x-2 text-sm shadow active:scale-[0.98] transition">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
@@ -164,10 +191,64 @@
       </div>
 
       <div class="text-[11px] text-center text-slate-500">
-        GPS Perimeter Measurer <span class="text-emerald-400 font-semibold">v1.4</span> · Data auto-saves to phone storage · Offline compatible
+        GPS Perimeter Measurer <span class="text-emerald-400 font-semibold">v1.5</span> · Data auto-saves to phone storage · Offline compatible
       </div>
     </div>
   </main>
+
+  <!-- Save Property Modal -->
+  <div id="savePropertyModal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="bg-[#111a24] border border-slate-700 rounded-2xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
+      <div>
+        <div class="text-base font-bold text-white">Save Property Measurement</div>
+        <p class="text-xs text-slate-400 mt-1">
+          Give this measurement a recognizable name so you can pull it back up later for your realtor.
+        </p>
+      </div>
+
+      <div>
+        <label class="block text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-1.5">Property / Lot Name</label>
+        <input 
+          type="text" 
+          id="propertyNameInput" 
+          placeholder="e.g. Hwy 101 Lot or North Pasture" 
+          class="w-full bg-slate-950 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+        />
+      </div>
+
+      <div class="flex items-center justify-end space-x-2 pt-2">
+        <button onclick="closeSavePropertyModal()" class="px-4 py-2 text-xs rounded-xl border border-slate-700 bg-slate-800 text-slate-300 font-medium hover:bg-slate-700 transition">
+          Cancel
+        </button>
+        <button onclick="executeSaveProperty()" class="px-4 py-2 text-xs rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold transition">
+          Save Now
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Saved Properties List Modal -->
+  <div id="savedPropertiesModal" class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-4">
+    <div class="bg-[#111a24] border border-slate-700 rounded-2xl max-w-md w-full max-h-[82vh] flex flex-col shadow-2xl">
+      <div class="p-4 border-b border-slate-800 flex items-center justify-between">
+        <div>
+          <h2 class="text-base font-bold text-white">Saved Properties</h2>
+          <p class="text-[11px] text-slate-400">Tap Load to view map, yardages, or export CSV</p>
+        </div>
+        <button onclick="closeSavedPropertiesModal()" class="text-slate-400 hover:text-white p-1.5 rounded-lg bg-slate-800/80 text-xs font-bold">✕</button>
+      </div>
+
+      <div id="saved-properties-list" class="p-4 overflow-y-auto space-y-3 flex-1">
+        <!-- Populated via JS -->
+      </div>
+
+      <div class="p-3.5 border-t border-slate-800 flex justify-end">
+        <button onclick="closeSavedPropertiesModal()" class="w-full py-2.5 text-xs rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold transition">
+          Close
+        </button>
+      </div>
+    </div>
+  </div>
 
   <!-- Custom Confirmation Modal (Never use window.confirm) -->
   <div id="resetModal" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm hidden flex items-center justify-center p-4">
@@ -206,6 +287,7 @@
 
     // Main persistent state
     let appData = {
+      propertyName: "",
       legs: [
         { id: 1, name: "Leg 1", startLabel: "Point A", endLabel: "Point B", start: null, end: null, distanceYards: null, description: "" },
         { id: 2, name: "Leg 2", startLabel: "Point B", endLabel: "Point C", start: null, end: null, distanceYards: null, description: "" },
@@ -214,9 +296,8 @@
       ]
     };
 
-    // Active pending GPS acquisition tracking
-    let pendingGpsAction = null; // { legIndex, pointType: 'start'|'end' }
-
+    const SAVED_PROPERTIES_STORAGE_KEY = 'gps_boundary_saved_properties_v1';
+    let savedProperties = [];
     // Target maximum accuracy in feet for valid point logging (replaces coarse cell fixes)
     const TARGET_ACCURACY_FEET = 30; // Accept instantly if <= 30ft
     const HARD_LIMIT_ACCURACY_FEET = 50; // Warn if above 50ft
@@ -326,11 +407,214 @@
           const parsed = JSON.parse(stored);
           if (parsed && Array.isArray(parsed.legs) && parsed.legs.length >= 2) {
             appData = parsed;
+            if (!appData.propertyName) appData.propertyName = "";
           }
         }
       } catch (e) {
         console.warn("Storage load error:", e);
       }
+
+      try {
+        const savedList = localStorage.getItem(SAVED_PROPERTIES_STORAGE_KEY);
+        if (savedList) {
+          const parsedList = JSON.parse(savedList);
+          if (Array.isArray(parsedList)) {
+            savedProperties = parsedList;
+          }
+        }
+      } catch (e) {
+        console.warn("Saved properties load error:", e);
+      }
+
+      updateSavedCountBadge();
+      updateActivePropertyBanner();
+    }
+
+    function persistData() {
+      try {
+        localStorage.setItem('gps_boundary_app_v2', JSON.stringify(appData));
+      } catch (e) {
+        console.warn("Storage persist error:", e);
+      }
+    }
+
+    function persistSavedProperties() {
+      try {
+        localStorage.setItem(SAVED_PROPERTIES_STORAGE_KEY, JSON.stringify(savedProperties));
+        updateSavedCountBadge();
+      } catch (e) {
+        console.warn("Saved properties persist error:", e);
+      }
+    }
+
+    function updateSavedCountBadge() {
+      const badge = document.getElementById('saved-count-badge');
+      if (badge) badge.textContent = savedProperties.length;
+    }
+
+    function updateActivePropertyBanner() {
+      const banner = document.getElementById('active-property-banner');
+      const nameEl = document.getElementById('active-property-name');
+      if (!banner || !nameEl) return;
+
+      if (appData.propertyName && appData.propertyName.trim() !== "") {
+        nameEl.textContent = appData.propertyName;
+        banner.classList.remove('hidden');
+      } else {
+        banner.classList.add('hidden');
+      }
+    }
+
+    function clearActivePropertyTag() {
+      appData.propertyName = "";
+      persistData();
+      updateActivePropertyBanner();
+      showToast("Detached property label", "info");
+    }
+
+    /**
+     * Save & Load Named Properties
+     */
+    function openSavePropertyModal() {
+      const hasAnyData = appData.legs.some(l => l.start || l.end);
+      if (!hasAnyData) {
+        showToast("Record at least one leg before saving.", "error");
+        return;
+      }
+
+      const input = document.getElementById('propertyNameInput');
+      if (input) {
+        input.value = appData.propertyName || "";
+      }
+
+      const modal = document.getElementById('savePropertyModal');
+      if (modal) {
+        modal.classList.remove('hidden');
+        setTimeout(() => input && input.focus(), 100);
+      }
+    }
+
+    function closeSavePropertyModal() {
+      const modal = document.getElementById('savePropertyModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function executeSaveProperty() {
+      const input = document.getElementById('propertyNameInput');
+      const rawName = input ? input.value.trim() : "";
+      const finalName = rawName || `Property ${new Date().toLocaleDateString()}`;
+
+      // Calculate metrics snapshot
+      let totalYards = 0;
+      appData.legs.forEach(l => {
+        if (l.distanceYards) totalYards += l.distanceYards;
+      });
+      const area = calculateEnclosedArea();
+
+      appData.propertyName = finalName;
+      persistData();
+      updateActivePropertyBanner();
+
+      const record = {
+        uid: Date.now().toString(),
+        name: finalName,
+        savedDate: new Date().toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' }),
+        savedTime: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        totalYards: parseFloat(totalYards.toFixed(1)),
+        acres: area ? parseFloat(area.acres.toFixed(2)) : null,
+        sqFeet: area ? Math.round(area.sqFeet) : null,
+        legsCount: appData.legs.length,
+        data: JSON.parse(JSON.stringify(appData))
+      };
+
+      // If a property with the exact same name exists, update it instead of creating duplicates
+      const existingIdx = savedProperties.findIndex(p => p.name.toLowerCase() === finalName.toLowerCase());
+      if (existingIdx !== -1) {
+        savedProperties[existingIdx] = record;
+        showToast(`Updated "${finalName}"!`, "success");
+      } else {
+        savedProperties.unshift(record);
+        showToast(`Saved "${finalName}" to phone!`, "success");
+      }
+
+      persistSavedProperties();
+      closeSavePropertyModal();
+    }
+
+    function openSavedPropertiesModal() {
+      renderSavedPropertiesList();
+      const modal = document.getElementById('savedPropertiesModal');
+      if (modal) modal.classList.remove('hidden');
+    }
+
+    function closeSavedPropertiesModal() {
+      const modal = document.getElementById('savedPropertiesModal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function renderSavedPropertiesList() {
+      const listContainer = document.getElementById('saved-properties-list');
+      if (!listContainer) return;
+
+      if (savedProperties.length === 0) {
+        listContainer.innerHTML = `
+          <div class="text-center py-8 px-4 border border-dashed border-slate-800 rounded-xl">
+            <div class="text-slate-500 text-sm font-semibold mb-1">No Saved Properties Yet</div>
+            <p class="text-xs text-slate-600">Measure a boundary and tap "Save Property Measurement" at the bottom to store it here.</p>
+          </div>
+        `;
+        return;
+      }
+
+      listContainer.innerHTML = savedProperties.map(item => `
+        <div class="bg-slate-900/90 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <div class="text-sm font-bold text-white">${escapeHtml(item.name)}</div>
+              <div class="text-[11px] text-slate-400 mt-0.5">${item.savedDate} at ${item.savedTime} · ${item.legsCount} legs</div>
+            </div>
+            <div class="text-right">
+              <div class="text-xs font-black text-emerald-400">${item.totalYards} yds</div>
+              <div class="text-[10px] text-sky-400 font-semibold">${item.acres !== null ? `${item.acres} ac` : 'Open path'}</div>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 pt-1 border-t border-slate-800/80">
+            <button onclick="loadSavedProperty('${item.uid}')" class="flex-1 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold py-2 px-3 rounded-lg text-xs transition active:scale-[0.98]">
+              Load Property
+            </button>
+            <button onclick="deleteSavedProperty('${item.uid}')" class="bg-slate-800 hover:bg-red-950/60 hover:text-red-400 border border-slate-700 text-slate-300 font-medium py-2 px-3 rounded-lg text-xs transition">
+              Delete
+            </button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function loadSavedProperty(uid) {
+      const found = savedProperties.find(p => p.uid === uid);
+      if (!found) return;
+
+      appData = JSON.parse(JSON.stringify(found.data));
+      appData.propertyName = found.name;
+
+      persistData();
+      updateActivePropertyBanner();
+      renderLegs();
+      updateSummaryMetrics();
+      closeSavedPropertiesModal();
+      showToast(`Loaded "${found.name}"`, "success");
+    }
+
+    function deleteSavedProperty(uid) {
+      const idx = savedProperties.findIndex(p => p.uid === uid);
+      if (idx === -1) return;
+
+      const removedName = savedProperties[idx].name;
+      savedProperties.splice(idx, 1);
+      persistSavedProperties();
+      renderSavedPropertiesList();
+      showToast(`Deleted "${removedName}"`, "info");
     }
 
     function persistData() {
@@ -845,14 +1129,18 @@
 
     function executeResetAll() {
       closeResetModal();
-      appData.legs = [
-        { id: 1, name: "Leg 1", startLabel: "Point A", endLabel: "Point B", start: null, end: null, distanceYards: null, description: "" },
-        { id: 2, name: "Leg 2", startLabel: "Point B", endLabel: "Point C", start: null, end: null, distanceYards: null, description: "" },
-        { id: 3, name: "Leg 3", startLabel: "Point C", endLabel: "Point D", start: null, end: null, distanceYards: null, description: "" },
-        { id: 4, name: "Leg 4", startLabel: "Point D", endLabel: "Point A", start: null, end: null, distanceYards: null, description: "" }
-      ];
+      appData = {
+        propertyName: "",
+        legs: [
+          { id: 1, name: "Leg 1", startLabel: "Point A", endLabel: "Point B", start: null, end: null, distanceYards: null, description: "" },
+          { id: 2, name: "Leg 2", startLabel: "Point B", endLabel: "Point C", start: null, end: null, distanceYards: null, description: "" },
+          { id: 3, name: "Leg 3", startLabel: "Point C", endLabel: "Point D", start: null, end: null, distanceYards: null, description: "" },
+          { id: 4, name: "Leg 4", startLabel: "Point D", endLabel: "Point A", start: null, end: null, distanceYards: null, description: "" }
+        ]
+      };
       simStepIndex = 0;
       persistData();
+      updateActivePropertyBanner();
       renderLegs();
       updateSummaryMetrics();
       showToast("All legs have been reset.", "info");
